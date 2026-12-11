@@ -102,8 +102,10 @@ shipit_k8s_request() {  # shipit_k8s_request <comment|sudo>: start a CI k8s ship
 # action
 action=$(jq --raw-output .action "$GITHUB_EVENT_PATH")
 comment_body=$(jq --raw-output .comment.body "$GITHUB_EVENT_PATH")
-# Trim newlines, carriage returns and leading/trailing spaces
-comment_body=$(echo "$comment_body" | grep -v '^[[:space:]]*$' | tr -d '\r' | tr -d '\n'| xargs)
+# The command is the first non-blank line, without carriage returns or leading/trailing spaces.
+# Anything after it (a signature or footer an integration appends, a note to reviewers) is ignored.
+comment_body=$(printf '%s\n' "$comment_body" | tr -d '\r' | grep -v '^[[:space:]]*$' | head -n 1 \
+  | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
 number=$(jq --raw-output .issue.number "$GITHUB_EVENT_PATH")
 labels=$(jq --raw-output .issue.labels[].name "$GITHUB_EVENT_PATH")
 
