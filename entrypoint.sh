@@ -62,6 +62,27 @@ ci_k8s_request() {  # ci_k8s_request <workflow file> [ef_region]: start a CI k8s
     "${URI}/repos/${GITHUB_REPOSITORY}/actions/workflows/${1}/dispatches" || true
 }
 
+# Every needs_ci / needs_ci:lite this action adds asks for the dev region's run too
+# (ENG-232724): its own label, its own dispatch, and its own run that removes the label.
+mirror_to_dev() {  # mirror_to_dev <full|lite>: ask for this PR's dev-us run of that mode
+  local dev_label workflow existing
+  if [[ "$1" == "lite" ]]; then
+    dev_label="needs_ci_dev:lite"
+    workflow="ci_k8s_lite.yml"
+  else
+    dev_label="needs_ci_dev"
+    workflow="ci_k8s_full.yml"
+  fi
+  for existing in $labels; do
+    if [[ "$existing" == "$dev_label" ]]; then
+      echo "$dev_label is already present"
+      return 0
+    fi
+  done
+  add_label "$dev_label"
+  ci_k8s_request "$workflow" dev-us
+}
+
 # Likewise for the sandbox labels: when SANDBOX_K8S_TRIGGER is "true", adding or removing
 # one here also starts or stops the CI k8s sandbox (sandbox.yml). A needs_sandbox on a PR
 # that already has that region's label asks for a start too (see the needs_sandbox branch).
@@ -156,6 +177,7 @@ if [[ $comment_body == "shipit" || $comment_body == ":shipit:" || $comment_body 
   if [[ "$already_verified" == false && "$already_needs_ci" == false ]]; then
     add_label "needs_ci"
     ci_k8s_request "ci_k8s_full.yml"
+    mirror_to_dev full
   fi
   if [[ "$already_verified_alt" == false && "$already_needs_ci_alt" == false ]]; then
     if [[ "$curr_python_version" != "$alt_python_version" ]]; then
@@ -193,6 +215,7 @@ if [[ $comment_body == "needs_ci" ]]; then
   if [[ "$already_needs_ci" == false ]]; then
     add_label "needs_ci"
     ci_k8s_request "ci_k8s_full.yml"
+    mirror_to_dev full
   fi
   if [[ "$already_needs_ci_alt" == false ]]; then
     if [[ "$curr_python_version" != "$alt_python_version" ]]; then
@@ -218,27 +241,17 @@ if [[ $comment_body == "needs_ci:lite" ]]; then
   if [[ "$already_needs_ci_lite" == false ]]; then
     add_label "needs_ci:lite"
     ci_k8s_request "ci_k8s_lite.yml"
+    mirror_to_dev lite
   fi
 fi
 
-# CI k8s in the dev region (dev-us): needs_ci_dev (full) and needs_ci_dev:lite. The
-# label, and its run (ci_k8s_full.yml / ci_k8s_lite.yml with ef_region dev-us), which removes
-# the label when it finishes. No fleet side and no ci_verified to reset.
-if [[ $comment_body == "needs_ci_dev" || $comment_body == "needs_ci_dev:lite" ]]; then
-  already_needs_ci_dev=false
-  for label in $labels; do
-    if [[ "$label" == "$comment_body" ]]; then
-      already_needs_ci_dev=true
-    fi
-  done
-  if [[ "$already_needs_ci_dev" == false ]]; then
-    add_label "$comment_body"
-    if [[ $comment_body == "needs_ci_dev" ]]; then
-      ci_k8s_request "ci_k8s_full.yml" dev-us
-    else
-      ci_k8s_request "ci_k8s_lite.yml" dev-us
-    fi
-  fi
+# Asking for the dev region's run on its own: no fleet side and no ci_verified to reset.
+if [[ $comment_body == "needs_ci_dev" ]]; then
+  mirror_to_dev full
+fi
+
+if [[ $comment_body == "needs_ci_dev:lite" ]]; then
+  mirror_to_dev lite
 fi
 
 if [[ $comment_body == "needs_ci${alt_python_version}" ]]; then
