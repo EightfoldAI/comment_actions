@@ -93,11 +93,12 @@ mirror_to_dev() {  # mirror_to_dev <full|lite>: ask for this PR's dev-us run of 
 # regions have a CI k8s sandbox is sandbox.yml's own list (its region input's options): it
 # rejects any other (HTTP 422), which leaves the fleet's sandbox alone. stop_sandbox stops in
 # every region at once (`all`).
-sandbox_k8s_request() {  # sandbox_k8s_request <start|stop> [region]: start or stop this PR's CI k8s sandbox
+sandbox_k8s_request() {  # sandbox_k8s_request <start|stop> [region] [default_region]: start or stop this PR's CI k8s sandbox
   [[ "${SANDBOX_K8S_TRIGGER:-false}" == "true" ]] || return 0
-  local region="${2:-}" inputs ref
+  local region="${2:-}" default_region="${3:-}" inputs ref
   inputs="\"pr\":\"${number}\",\"action\":\"${1}\""
   [[ -z "$region" ]] || inputs="${inputs},\"region\":\"${region}\""
+  [[ -z "$default_region" ]] || inputs="${inputs},\"default_region\":\"${default_region}\""
   ref=$(jq -r '.repository.default_branch // "master"' "$GITHUB_EVENT_PATH")
   curl -sSL -o /dev/null -w "dispatch sandbox.yml $1 ${region:-us}: HTTP %{http_code}\n" \
     -H "${AUTH_HEADER}" -H "${API_HEADER}" -X POST -H "Content-Type: application/json" \
@@ -298,6 +299,7 @@ fi
 
 # Add sandbox label for needs_sandbox and e2e_needs_sandbox (e2e_ prefix enables local processor)
 already_needs_sandbox=false
+sandbox_default_region=
 already_needs_alternate_version_sandbox=false
 alternate_python_version="3.13"
 current_python_version="3.13"
@@ -349,7 +351,7 @@ if [[ $comment_body =~ ^(e2e_)?needs_sandbox(:${alternate_python_version})(:(eu|
     fi
   fi
 
-elif [[ $comment_body =~ ^(e2e_)?needs_sandbox(:(eu|gov|ca|uae|wu|ap|dev))?(:(([0-9]+)(\.([0-9]+)?)?))?(:(([a-zA-Z0-9,]+)))?([ \t]*)?$ ]]; then
+elif [[ $comment_body =~ ^(sudo[[:space:]]+)?(e2e_)?needs_sandbox(:(eu|gov|ca|uae|wu|ap|dev))?(:(([0-9]+)(\.([0-9]+)?)?))?(:(([a-zA-Z0-9,]+)))?([ \t]*)?$ ]]; then
   for label in $labels; do
     case $label in
       sandbox)
@@ -382,27 +384,35 @@ elif [[ $comment_body =~ ^(e2e_)?needs_sandbox(:(eu|gov|ca|uae|wu|ap|dev))?(:(([
     esac
   done
   # The label and the region this comment asks for.
-  if [[ $comment_body =~ (e2e_)?needs_sandbox:eu ]]; then
+  # `sudo` says the request is for a prod region, as it does for a force merge; which prod
+  # region is still the suffix, so it is read with the prefix taken off. us-west-2 has no
+  # suffix, so a sudo comment without one is for us-west-2.
+  sandbox_default_region="${SANDBOX_DEFAULT_REGION:-prod}"
+  asked_for="$comment_body"
+  if [[ $comment_body =~ ^sudo[[:space:]]+(.*)$ ]]; then asked_for="${BASH_REMATCH[1]}"; fi
+  if [[ $asked_for =~ (e2e_)?needs_sandbox:eu ]]; then
     wanted_label="sandbox :eu:"; region=eu
-  elif [[ $comment_body =~ (e2e_)?needs_sandbox:ca ]]; then
+  elif [[ $asked_for =~ (e2e_)?needs_sandbox:ca ]]; then
     wanted_label="sandbox :maple_leaf:"; region=ca
-  elif [[ $comment_body =~ (e2e_)?needs_sandbox:gov ]]; then
+  elif [[ $asked_for =~ (e2e_)?needs_sandbox:gov ]]; then
     wanted_label="sandbox :classical_building:"; region=gov
-  elif [[ $comment_body =~ (e2e_)?needs_sandbox:uae ]]; then
+  elif [[ $asked_for =~ (e2e_)?needs_sandbox:uae ]]; then
     wanted_label="sandbox :united_arab_emirates:"; region=uae
-  elif [[ $comment_body =~ (e2e_)?needs_sandbox:wu ]]; then
+  elif [[ $asked_for =~ (e2e_)?needs_sandbox:wu ]]; then
     wanted_label="sandbox :us:"; region=wu
-  elif [[ $comment_body =~ (e2e_)?needs_sandbox:ap ]]; then
+  elif [[ $asked_for =~ (e2e_)?needs_sandbox:ap ]]; then
     wanted_label="sandbox :australia:"; region=ap
-  elif [[ $comment_body =~ (e2e_)?needs_sandbox:dev ]]; then
+  elif [[ $asked_for =~ (e2e_)?needs_sandbox:dev ]]; then
     # The dev region (dev-us): CI k8s only (no fleet host polls this label).
     wanted_label="sandbox :test_tube:"; region=dev
+  elif [[ $asked_for != "$comment_body" || $sandbox_default_region != dev ]]; then
+    wanted_label="sandbox"; region=us
   else
-    wanted_label="sandbox"; region=""
+    wanted_label="sandbox :test_tube:"; region=dev
   fi
   if [[ "$already_needs_sandbox" == false ]]; then
     add_label "$wanted_label"
-    sandbox_k8s_request start "$region"
+    sandbox_k8s_request start "$region" "$sandbox_default_region"
   elif [[ $'\n'"$labels"$'\n' == *$'\n'"$wanted_label"$'\n'* ]]; then
     # The PR already has this region's label: the label is left as it is (the fleet sees
     # nothing new), but the CI k8s sandbox is asked to start too, and it decides from what
@@ -411,7 +421,7 @@ elif [[ $comment_body =~ ^(e2e_)?needs_sandbox(:(eu|gov|ca|uae|wu|ap|dev))?(:(([
     # with nothing behind it (a start that failed before its pod reported, a pod killed
     # outright) gets a new sandbox instead of blocking every request. Another region's
     # label still blocks a new one, as before.
-    sandbox_k8s_request start "$region"
+    sandbox_k8s_request start "$region" "$sandbox_default_region"
   fi
 fi
 
